@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.medias.models import Track
 from apps.medias.services.assets import record_mp3_asset
-from apps.medias.services.duplicates import find_metadata_duplicate
+from apps.medias.services.duplicates import audio_bytes, find_similar_duplicate
 from apps.medias.services.paths import relpath_from_root, studio_paths
 
 logger = logging.getLogger(__name__)
@@ -224,11 +224,6 @@ def start_pipeline_for_upload(self, track_id: str):
         if new_year and not track.year:
             track.year = new_year
             dirty_fields.append("year")
-        original = find_metadata_duplicate(track, duration)
-        if original:
-            logger.info("Track %s looks like a duplicate of %s", track.id, original.id)
-            track.is_duplicate_of = original
-            dirty_fields.append("is_duplicate_of")
         if dirty_fields:
             track.save(update_fields=dirty_fields)
 
@@ -270,6 +265,11 @@ def start_pipeline_for_upload(self, track_id: str):
         work_out.replace(final_out)
 
         processed_path = relpath_from_root(final_out).replace(studio.slug + "/", "")
+        # Compared on the encoded output: every library file shares one bitrate.
+        original = find_similar_duplicate(track, duration, audio_bytes(final_out))
+        if original:
+            logger.info("Track %s looks like a duplicate of %s", track.id, original.id)
+        track.is_duplicate_of = original
         track.duration_seconds = duration
         track.bitrate_kbps = target_kbps
         track.state = Track.State.READY
@@ -277,6 +277,7 @@ def start_pipeline_for_upload(self, track_id: str):
         track.updated_at = timezone.now()
         track.save(
             update_fields=[
+                "is_duplicate_of",
                 "duration_seconds",
                 "bitrate_kbps",
                 "state",
