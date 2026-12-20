@@ -52,7 +52,7 @@ def resolve_bin(name: str, configured: str | None) -> str:
 
 
 def ffprobe_json(ffprobe: str, in_path: Path) -> Dict:
-    """Run ffprobe and return parsed JSON with format and streams info."""
+    """Run ffprobe and return parsed JSON with format and streams information."""
     proc = subprocess.run(
         [
             ffprobe,
@@ -144,7 +144,8 @@ def start_pipeline_for_upload(self, track_id: str):
             id=track_id
         )
     except Track.DoesNotExist:
-        logger.error("start_pipeline_for_upload: track not found: %s", track_id)
+        logger.error(
+            "start_pipeline_for_upload: track not found: %s", track_id)
         return
 
     studio = track.studio
@@ -160,7 +161,8 @@ def start_pipeline_for_upload(self, track_id: str):
 
     try:
         ffmpeg = resolve_bin("ffmpeg", getattr(settings, "FFMPEG_PATH", None))
-        ffprobe = resolve_bin("ffprobe", getattr(settings, "FFPROBE_PATH", None))
+        ffprobe = resolve_bin("ffprobe", getattr(
+            settings, "FFPROBE_PATH", None))
     except RuntimeError as e:
         logger.error("Binary resolution error: %s", e)
         track.state = Track.State.FAILED
@@ -264,11 +266,14 @@ def start_pipeline_for_upload(self, track_id: str):
         # Atomic publish: replace is atomic on same filesystem
         work_out.replace(final_out)
 
-        processed_path = relpath_from_root(final_out).replace(studio.slug + "/", "")
+        processed_path = relpath_from_root(
+            final_out).replace(studio.slug + "/", "")
         # Compared on the encoded output: every library file shares one bitrate.
-        original = find_similar_duplicate(track, duration, audio_bytes(final_out))
+        original = find_similar_duplicate(
+            track, duration, audio_bytes(final_out))
         if original:
-            logger.info("Track %s looks like a duplicate of %s", track.id, original.id)
+            logger.info("Track %s looks like a duplicate of %s",
+                        track.id, original.id)
         track.is_duplicate_of = original
         track.duration_seconds = duration
         track.bitrate_kbps = target_kbps
