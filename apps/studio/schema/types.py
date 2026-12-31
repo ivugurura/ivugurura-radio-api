@@ -32,7 +32,7 @@ class TimeRange(graphene.Enum):
 
 
 class CountryCount(graphene.ObjectType):
-    code = graphene.String(required=True)  # ISO-3166 alpha-2 (e.g., "RW")
+    code = graphene.String(required=True)  # ISO-3166 alpha-2, "" if unknown
     count = graphene.Int(required=True)
 
 

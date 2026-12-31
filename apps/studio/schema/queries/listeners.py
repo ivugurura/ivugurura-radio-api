@@ -1,6 +1,7 @@
 import datetime
 
 import graphene
+from django.db.models import Count
 from django.utils import timezone
 from graphene import Argument
 
@@ -8,6 +9,11 @@ from apps.studio.models.analytics import ListenerSession, ListenerStatBucket
 from apps.studio.models.base import Studio
 from apps.studio.schema.types import CountryCount, ListenerOverview, TimeRange
 from apps.studio.services.permissions import Perm, require_perm
+
+# How long an open session counts as connected after the studio last named it.
+# The studio reports every EVENT_FLUSH_INTERVAL (15 s), so this tolerates two
+# late or failed reports before the live count drops to zero.
+ACTIVE_GRACE_PERIOD = datetime.timedelta(seconds=45)
 
 
 class ListenerQuery(graphene.ObjectType):
@@ -24,7 +30,6 @@ class ListenerQuery(graphene.ObjectType):
         self, info, studio: Studio, range: str = "LAST_24_HOURS"
     ):
         now = timezone.now()
-        GRACE_PERIOD = datetime.timedelta(seconds=20)
         if range == TimeRange.LAST_7_DAYS.value:
             since = now - datetime.timedelta(days=7)
         else:
@@ -37,9 +42,17 @@ class ListenerQuery(graphene.ObjectType):
         open_sessions = ListenerSession.objects.filter(
             studio=studio,
             ended_at__isnull=True,
-            last_seen__gte=now - GRACE_PERIOD,
+            last_seen__gte=now - ACTIVE_GRACE_PERIOD,
         )
-        active_now = open_sessions.count()
+        # Both live figures come from this one query, so the countries always add
+        # up to active_now. An empty code is a listener whose country is unknown.
+        countries = [
+            CountryCount(code=row["country"], count=row["count"])
+            for row in open_sessions.values("country")
+            .annotate(count=Count("id"))
+            .order_by("country")
+        ]
+        active_now = sum(c.count for c in countries)
 
         minute_buckets = ListenerStatBucket.objects.filter(
             studio=studio, interval="MINUTE", bucket_start__gte=since
@@ -59,29 +72,6 @@ class ListenerQuery(graphene.ObjectType):
                 and b.active_peak > peak_last_hour
             ):
                 peak_last_hour = b.active_peak
-
-        # Countries: use the most recent MINUTE bucket if available; otherwise derive from active sessions
-        latest_bucket = (
-            ListenerStatBucket.objects.filter(studio=studio, interval="MINUTE")
-            .order_by("-bucket_start")
-            .first()
-        )
-        countries_map = {}
-        if latest_bucket and latest_bucket.countries_json:
-            for code, cnt in latest_bucket.countries_json.items():
-                try:
-                    countries_map[code] = int(cnt or 0)
-                except Exception:
-                    continue
-        else:
-            for c in open_sessions.values_list("country", flat=True):
-                if not c:
-                    continue
-                countries_map[c] = countries_map.get(c, 0) + 1
-
-        countries = [
-            CountryCount(code=k, count=v) for k, v in sorted(countries_map.items())
-        ]
 
         return ListenerOverview(
             studio_id=str(studio.slug),
