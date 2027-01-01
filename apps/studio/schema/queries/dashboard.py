@@ -17,7 +17,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Coalesce, NullIf
 from django.utils import timezone
 
-from apps.medias.models import Track, TrackAsset
+from apps.medias.models import Track
 from apps.studio.models.analytics import ListenerSession, ListenerStatBucket, PlayEvent
 from apps.studio.models.base import Studio
 from apps.studio.schema.types import (
@@ -29,24 +29,16 @@ from apps.studio.schema.types import (
     StudioCapacity,
     TimeRange,
 )
+from apps.studio.services.disk_usage import studio_disk_usage
 from apps.studio.services.permissions import Perm, require_perm
 
-# Rough capacity budget for the VPS (4 vCPU, 16 GB RAM, 200 GB disk, 16 TB/month).
-# Disk is in GiB: a "200 GB" disk formats to ~186 GiB usable.
-VPS_DISK_GB = 186
-DISK_RESERVED_GB = {
-    "system": 15,  # OS, packages, 4 GB swap, 2 GB journal, logs
-    "databases": 20,  # Postgres, Redis, 14 days of local dumps
-    "web_apps": 30,  # ivugurura web app and its uploads (songs, images, books)
-    "headroom": 15,  # ext4 reserved blocks, ffmpeg scratch, safety margin
-}
-STUDIOS_DISK_GB = VPS_DISK_GB - sum(DISK_RESERVED_GB.values())  # ~106 GiB
-
+# Rough monthly bandwidth budget for the VPS.
 VPS_BANDWIDTH_BYTES = 16 * 10**12  # 16 TB per month
 BANDWIDTH_RESERVED_BYTES = 2 * 10**12  # web apps, uploads, backups
 STREAMING_BANDWIDTH_BYTES = VPS_BANDWIDTH_BYTES - BANDWIDTH_RESERVED_BYTES
 
-# Capacity moves slowly (disk use, 30-day listening), so it is cached per studio.
+# Capacity moves slowly and costs a walk of the studio's media folder plus a
+# 30-day aggregate, so it is cached per studio.
 CAPACITY_CACHE_SECONDS = 60
 
 
@@ -59,23 +51,15 @@ def _compute_capacity(studio: Studio) -> dict:
         or 0
     )
 
-    # Disk usage: the recorded on-disk size of each track's assets.
-    disk_bytes = (
-        TrackAsset.objects.filter(track__studio=studio).aggregate(
-            total=Sum("size_bytes")
-        )["total"]
-        or 0
-    )
+    disk_used, disk_total = studio_disk_usage(studio)
 
-    # Env vars override the VPS-based estimate.
-    default_listening_quota, default_disk_quota_gb = _studio_quotas(studio)
     return {
         "listeningSeconds": int(minutes_sum * 60),
         "listeningSecondsQuota": int(
-            os.getenv("LISTENING_SECONDS_QUOTA") or default_listening_quota
+            os.getenv("LISTENING_SECONDS_QUOTA") or _listening_quota(studio)
         ),
-        "diskUsedGb": round(float(disk_bytes) / (1024**3), 4),
-        "diskQuotaGb": float(os.getenv("DISK_QUOTA_GB") or default_disk_quota_gb),
+        "diskUsedGb": round(disk_used / 1024**3, 4),
+        "diskQuotaGb": round(disk_total / 1024**3, 4),
     }
 
 
@@ -109,17 +93,11 @@ def _qualifying_listens(studio: Studio):
     )
 
 
-def _studio_quotas(studio: Studio) -> tuple[int, float]:
-    """Split the studio budget evenly across active studios.
-
-    Returns (listening_seconds_quota, disk_quota_gb) for the 30-day window.
-    """
+def _listening_quota(studio: Studio) -> int:
+    """Listening seconds per 30 days, splitting bandwidth across active studios."""
     studio_count = max(1, Studio.objects.filter(is_active=True).count())
     bytes_per_second = (studio.default_br_kbps or 128) * 1000 / 8
-    listening_quota = int(
-        STREAMING_BANDWIDTH_BYTES / bytes_per_second / studio_count)
-    disk_quota_gb = round(STUDIOS_DISK_GB / studio_count, 1)
-    return listening_quota, disk_quota_gb
+    return int(STREAMING_BANDWIDTH_BYTES / bytes_per_second / studio_count)
 
 
 class DashboardQuery(graphene.ObjectType):
